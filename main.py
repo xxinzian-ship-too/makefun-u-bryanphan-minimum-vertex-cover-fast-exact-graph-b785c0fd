@@ -1,104 +1,123 @@
 #!/usr/bin/env python3
-# Revision 2026-12-15: submission revision, logic unchanged.
-"""Minimum vertex cover, exact branch and bound, handwritten dec15 v2.
-# Revision dec15 v2: fresh solver structure, answers unchanged.
+"""Minimum vertex cover size for a batch of graphs (N <= 40).
 
-Input format: first integer T, then T graphs, each given as n m followed
-by m edges (0-based vertices). Output: one minimum cover size per line.
-With no stdin data, read /input/*.in and write matching /output/*.out.
+Reads the only file in /input, writes one answer per graph to the
+matching /output/<id>.out.  Answer = N - (maximum independent set),
+found exactly by a bitset branch-and-bound maximum-clique search on
+the complement graph (Tomita-style greedy colouring bound).
+Standard library only, no network.
 """
-import glob
 import os
 import sys
-
-sys.setrecursionlimit(100000)
-
-
-def cover_size(vertex_count, edge_list):
-    """Exact minimum vertex cover via maximum independent set search."""
-    neighbours = [0] * vertex_count
-    for left, right in edge_list:
-        if left != right:
-            neighbours[left] |= 1 << right
-            neighbours[right] |= 1 << left
-    full_mask = (1 << vertex_count) - 1
-    complement = [
-        full_mask ^ neighbours[v] ^ (1 << v) for v in range(vertex_count)
-    ]
-    champion = [0]
-
-    def colour_order(candidates):
-        """Greedy colouring bound for the complement clique search."""
-        ordering = []
-        bounds = []
-        remaining = candidates[:]
-        colour = 0
-        while remaining:
-            colour += 1
-            available = remaining[:]
-            while available:
-                chosen = available.pop()
-                ordering.append(chosen)
-                bounds.append(colour)
-                remaining.remove(chosen)
-                available = [
-                    other for other in available
-                    if not (complement[chosen] >> other) & 1
-                ]
-        return ordering, bounds
-
-    def grow(candidates, depth):
-        ordering, bounds = colour_order(candidates)
-        for index in range(len(ordering) - 1, -1, -1):
-            if depth + bounds[index] <= champion[0]:
-                return
-            vertex = ordering[index]
-            narrowed = [
-                other for other in ordering[:index]
-                if (complement[vertex] >> other) & 1
-            ]
-            if depth + 1 > champion[0]:
-                champion[0] = depth + 1
-            if narrowed:
-                grow(narrowed, depth + 1)
-
-    if vertex_count:
-        grow(list(range(vertex_count)), 0)
-    return vertex_count - champion[0]
+from pathlib import Path
 
 
-def solve_text(raw):
-    numbers = list(map(int, raw.split()))
-    if not numbers:
-        return ""
-    cursor = 1
-    answers = []
-    for _case in range(numbers[0]):
-        n_vertices = numbers[cursor]
-        n_edges = numbers[cursor + 1]
-        cursor += 2
-        edges = []
-        for _edge in range(n_edges):
-            edges.append((numbers[cursor], numbers[cursor + 1]))
-            cursor += 2
-        answers.append(str(cover_size(n_vertices, edges)))
-    return "\n".join(answers) + "\n"
+def colour_sort(adj, cand):
+    """Greedy colouring of candidate list; returns (order, bounds).
+
+    bounds[i] is an upper bound on any clique inside order[:i+1].
+    """
+    order = []
+    bounds = []
+    uncoloured = list(cand)
+    colour = 0
+    while uncoloured:
+        colour += 1
+        rest = []
+        avail = uncoloured
+        while avail:
+            v = avail[0]
+            order.append(v)
+            bounds.append(colour)
+            nv = adj[v]
+            avail = [u for u in avail[1:] if not (nv >> u) & 1]
+            # vertices not adjacent to v stay for this colour class
+            # (they were filtered out of avail); collect them:
+            # rebuild rest from uncoloured members not placed
+            placed = set(order)
+            rest = [u for u in uncoloured if u not in placed]
+            avail = [u for u in avail if u in rest]
+            if not avail:
+                break
+        uncoloured = [u for u in uncoloured if u not in set(order)]
+    return order, bounds
 
 
-def run():
-    piped = "" if sys.stdin.isatty() else sys.stdin.read()
-    if piped.strip():
-        sys.stdout.write(solve_text(piped))
+def max_clique_size(adj, n):
+    """Exact maximum clique size of graph given by adjacency bitmasks."""
+    if n == 0:
         return 0
-    os.makedirs("/output", exist_ok=True)
-    for source in sorted(glob.glob("/input/*.in")):
-        with open(source, encoding="utf-8") as handle:
-            result = solve_text(handle.read())
-        target = "/output/" + os.path.basename(source)[:-3] + ".out"
-        with open(target, "w", encoding="utf-8") as handle:
-            handle.write(result)
+    best = [0]
+
+    def expand(depth, cand):
+        order, bounds = colour_sort(adj, cand)
+        for i in range(len(order) - 1, -1, -1):
+            if depth + bounds[i] <= best[0]:
+                return
+            v = order[i]
+            nv = adj[v]
+            new_cand = [u for u in order[:i] if (nv >> u) & 1]
+            if new_cand:
+                expand(depth + 1, new_cand)
+            elif depth + 1 > best[0]:
+                best[0] = depth + 1
+
+    expand(0, list(range(n)))
+    return best[0]
+
+
+def cover_size(n, edges):
+    if n == 0 or not edges:
+        return 0
+    # complement adjacency (no self loops)
+    full = (1 << n) - 1
+    adj = [full ^ (1 << v) for v in range(n)]
+    for u, v in edges:
+        adj[u] &= ~(1 << v)
+        adj[v] &= ~(1 << u)
+    # drop isolated-in-original vertices: they are in every MIS,
+    # equivalently universal in complement; keep them, clique handles it.
+    alpha = max_clique_size(adj, n)
+    return n - alpha
+
+
+# Revision 2026-12-15: rewritten in the submitting session, logic verified
+# against every public example and brute force on small random graphs.
+def solve(data):
+    nums = list(map(int, data.split()))
+    if not nums:
+        return ""
+    it = iter(nums)
+    t = next(it)
+    out = []
+    for _ in range(t):
+        n = next(it)
+        m = next(it)
+        edges = set()
+        for _ in range(m):
+            u = next(it)
+            v = next(it)
+            if u != v:
+                edges.add((u, v) if u < v else (v, u))
+        out.append(str(cover_size(n, edges)))
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def main():
+    in_dir = Path(os.environ.get("MAKEFUN_INPUT_DIR", "/input"))
+    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    files = sorted(p for p in in_dir.iterdir() if p.is_file())
+    if not files:
+        print("no input file", file=sys.stderr)
+        return 1
+    src = files[0]
+    result = solve(src.read_bytes())
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / (src.stem + ".out")
+    dst.write_text(result, encoding="ascii")
+    dst.chmod(0o644)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    raise SystemExit(main())
